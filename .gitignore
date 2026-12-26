@@ -1,0 +1,17 @@
+# Node dependencies and build output
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/build/
+frontend/coverage/
+frontend/*.tsbuildinfo
+
+# Local environment and credentials
+frontend/.env*
+!.env.example
+*.pem
+
+# Local editor and OS files
+.DS_Store
+Thumbs.db
+.vscode/
