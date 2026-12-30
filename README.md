@@ -22,12 +22,22 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
-## Backend integration
+## Backend
 
-No Python backend source or Ollama API configuration is present in this
-workspace. The frontend currently has no server-backed resume analysis. Add the
-backend/API configuration before enabling real resume extraction and Ollama
-analysis.
+The FastAPI backend provides authentication, resume analysis, ATS scanning, and
+resume-building APIs.
+
+To run it locally in PowerShell:
+
+```powershell
+python -m venv backend\.venv
+backend\.venv\Scripts\Activate.ps1
+python -m pip install -r backend\requirements.txt
+python -m uvicorn backend.main:app --reload
+```
+
+The API is available at [http://localhost:8000](http://localhost:8000), with
+interactive documentation at [http://localhost:8000/docs](http://localhost:8000/docs).
 
 ## Project brief
 

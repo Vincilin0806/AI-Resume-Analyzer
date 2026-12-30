@@ -10,6 +10,10 @@ frontend/*.tsbuildinfo
 frontend/.env*
 !.env.example
 *.pem
+backend/.venv/
+backend/__pycache__/
+backend/**/*.py[cod]
+backend/data/
 
 # Local editor and OS files
 .DS_Store
