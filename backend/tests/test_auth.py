@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from backend.api.auth import _session_cookie_settings
 from backend.database import initialize_database
 from backend.main import app
 
@@ -120,6 +121,28 @@ class AuthenticationTests(unittest.TestCase):
         )
         self.assertEqual(duplicate.status_code, 409)
 
+    def test_cross_site_cookie_requires_secure_and_supports_none(self):
+        self.client.post("/api/auth/register", json=registration_payload())
+        with patch.dict(
+            os.environ,
+            {"AUTH_COOKIE_SECURE": "true", "AUTH_COOKIE_SAMESITE": "none"},
+        ):
+            login = self.client.post(
+                "/api/auth/login",
+                json={"email": "anu@example.test", "password": "secure-password-123"},
+            )
+        self.assertEqual(login.status_code, 200, login.text)
+        cookie = login.headers["set-cookie"].casefold()
+        self.assertIn("samesite=none", cookie)
+        self.assertIn("secure", cookie)
+
+        with patch.dict(
+            os.environ,
+            {"AUTH_COOKIE_SECURE": "false", "AUTH_COOKIE_SAMESITE": "none"},
+        ):
+            with self.assertRaisesRegex(RuntimeError, "AUTH_COOKIE_SECURE=true"):
+                _session_cookie_settings()
+
     def test_login_profile_update_password_change_and_logout(self):
         self.client.post("/api/auth/register", json=registration_payload())
         self.assertEqual(
@@ -193,6 +216,11 @@ class AuthenticationTests(unittest.TestCase):
             json={"email": "anushiya@example.test", "password": "new-secure-password-456"},
         )
         self.assertEqual(good_login.status_code, 200, good_login.text)
+        self.assertEqual(good_login.json()["full_name"], "Anushiya Candidate")
+        self.assertEqual(
+            second_client.get("/api/users/me").json()["profile_data"]["personal"]["fullName"],
+            "Anushiya Candidate",
+        )
 
     def test_resume_and_builder_data_are_private_and_legacy_rows_stay_unassigned(self):
         first_user = self.register_and_login(
@@ -210,6 +238,11 @@ class AuthenticationTests(unittest.TestCase):
         second_resumes = second_client.get("/api/resumes")
         self.assertEqual([item["id"] for item in first_resumes.json()["items"]], ["first-resume"])
         self.assertEqual([item["id"] for item in second_resumes.json()["items"]], ["second-resume"])
+        self.assertIsNone(first_resumes.json()["items"][0]["analysis"])
+        self.assertIn(
+            "resume_score",
+            first_resumes.json()["items"][0]["content_score"],
+        )
         self.assertEqual(
             self.client.get("/api/resumes/second-resume").status_code,
             404,
@@ -247,6 +280,30 @@ class AuthenticationTests(unittest.TestCase):
                 json={"title": "Stolen draft", "data": {}},
             ).status_code,
             404,
+        )
+
+    def test_profile_updates_are_isolated_between_accounts(self):
+        self.register_and_login(self.client, "first@example.test", "First User")
+        second_client = TestClient(app)
+        self.register_and_login(second_client, "second@example.test", "Second User")
+
+        updated = self.client.put(
+            "/api/users/me",
+            json={
+                "full_name": "Anushya",
+                "email": "first@example.test",
+                "department": "Computer Science",
+                "college_name": "Example University",
+                "academic_year": "Final Year",
+                "profile_data": {"personal": {"fullName": "Anushya"}},
+            },
+        )
+
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(self.client.get("/api/users/me").json()["full_name"], "Anushya")
+        self.assertEqual(
+            second_client.get("/api/users/me").json()["full_name"],
+            "Second User",
         )
 
     def test_profile_picture_is_private_and_validates_upload(self):

@@ -6,8 +6,9 @@ frontend/build/
 frontend/coverage/
 frontend/*.tsbuildinfo
 
-# Local environment and credentials
-frontend/.env*
+# Local environment and credentials (allow safe sample files only)
+.env
+.env.*
 !.env.example
 *.pem
 backend/.venv/

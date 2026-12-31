@@ -5,16 +5,18 @@ import {
   CircleHelp,
   FileText,
   LayoutDashboard,
-  LogOut,
   Settings2,
   Sparkles,
+  WandSparkles,
   UserRound,
   Zap,
 } from "lucide-react";
+import { SignOutButton } from "@/components/account-controls";
 
 export type WorkspaceSection =
   | "overview"
   | "resume"
+  | "builder"
   | "profile"
   | "analysis"
   | "jobs";
@@ -22,6 +24,7 @@ export type WorkspaceSection =
 const navigationItems = [
   { id: "overview", label: "Overview", href: "/", icon: LayoutDashboard },
   { id: "resume", label: "My Resume", href: "/resume", icon: FileText },
+  { id: "builder", label: "Resume Builder", href: "/builder", icon: WandSparkles },
   { id: "profile", label: "My Profile", href: "/profile", icon: UserRound },
   { id: "analysis", label: "AI Analysis", href: "/#insights", icon: Sparkles },
   { id: "jobs", label: "Job Matches", href: "/#jobs", icon: BriefcaseBusiness },
@@ -104,12 +107,7 @@ export function WorkspaceSidebar({
             See what to improve <ArrowRight size={13} />
           </Link>
         </div>
-        <Link
-          href="/"
-          className="mt-4 flex items-center gap-3 rounded-xl px-2 py-2 text-[12px] font-medium text-[#b3c9c8] hover:bg-white/10"
-        >
-          <LogOut size={16} /> Sign out
-        </Link>
+        <SignOutButton />
       </div>
     </aside>
   );

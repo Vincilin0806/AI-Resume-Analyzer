@@ -1,10 +1,14 @@
+"use client";
+
 import Link from "next/link";
 import {
   Bell,
-  ChevronDown,
   Search,
   Sparkles,
 } from "lucide-react";
+import { SignOutButton, UserAccountLink } from "@/components/account-controls";
+import { useIndianTime } from "@/components/india-time";
+import { formatDashboardDate } from "@/lib/dashboard-time";
 import {
   WorkspaceMobileNav,
   WorkspaceSidebar,
@@ -18,6 +22,8 @@ export default function WorkspacePageShell({
   active: WorkspaceSection;
   children: React.ReactNode;
 }) {
+  const now = useIndianTime();
+
   return (
     <main className="min-h-screen bg-[#c9eee4] p-0 text-[#173c3d] md:p-4 lg:p-6">
       <div className="mx-auto flex min-h-[calc(100vh-3rem)] max-w-[1600px] overflow-hidden bg-[#f6faf8] shadow-[0_24px_90px_-40px_rgba(16,71,68,0.3)] md:rounded-[26px]">
@@ -34,7 +40,7 @@ export default function WorkspacePageShell({
                 </span>
               </Link>
               <span className="hidden text-[13px] text-[#82918c] sm:inline">
-                Your career workspace
+                {now ? formatDashboardDate(now) : ""}
               </span>
             </div>
             <div className="flex items-center gap-2 sm:gap-3">
@@ -58,24 +64,8 @@ export default function WorkspacePageShell({
                 <Bell size={17} />
                 <span className="absolute right-2 top-2 size-1.5 rounded-full bg-[#f07869] ring-2 ring-white" />
               </button>
-              <Link
-                href="/profile"
-                className="flex items-center gap-2 rounded-xl p-1.5 pl-2 transition-colors hover:bg-[#f1f8f4]"
-                aria-label="Open My Profile"
-              >
-                <span className="flex size-8 items-center justify-center rounded-full bg-[#f1d6b7] text-[11px] font-bold text-[#6d4730]">
-                  AM
-                </span>
-                <span className="hidden text-left sm:block">
-                  <span className="block text-[11px] font-semibold text-[#244545]">
-                    My account
-                  </span>
-                  <span className="block text-[9px] text-[#82918c]">
-                    Profile settings
-                  </span>
-                </span>
-                <ChevronDown size={14} className="hidden text-[#82918c] sm:block" />
-              </Link>
+              <UserAccountLink />
+              <SignOutButton light />
             </div>
           </header>
           <WorkspaceMobileNav active={active} />

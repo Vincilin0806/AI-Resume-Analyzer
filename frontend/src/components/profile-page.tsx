@@ -8,16 +8,21 @@ import {
   CircleUserRound,
   GraduationCap,
   Link as LinkIcon,
+  LockKeyhole,
   LoaderCircle,
   Plus,
   Save,
   Trash2,
+  Upload,
   UserRound,
   X,
   Wrench,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from "react";
 import WorkspacePageShell from "@/components/workspace-page-shell";
+import { UserAvatar } from "@/components/account-controls";
+import { useAuth } from "@/lib/auth-context";
+import { updateCurrentUserPassword, uploadCurrentUserPicture } from "@/lib/auth-service";
 import {
   emptyProfile,
   loadProfile,
@@ -38,6 +43,8 @@ type FieldProps = {
   multiline?: boolean;
   required?: boolean;
   disabled?: boolean;
+  minLength?: number;
+  autoComplete?: string;
 };
 
 function Field({
@@ -49,6 +56,8 @@ function Field({
   multiline = false,
   required = false,
   disabled = false,
+  minLength,
+  autoComplete,
 }: FieldProps) {
   const controlClass = `w-full rounded-xl border border-[#e3ece6] bg-white px-3 py-2.5 text-sm text-[#31514a] outline-none transition focus:border-[#65ad91] focus:ring-2 focus:ring-[#d9efe2] disabled:bg-[#f7faf8] disabled:text-[#587067] ${
     disabled ? "cursor-default" : ""
@@ -76,6 +85,8 @@ function Field({
           onChange={(event) => onChange?.(event.target.value)}
           placeholder={placeholder}
           required={required && !disabled}
+          minLength={minLength}
+          autoComplete={autoComplete}
           disabled={disabled}
           className={`${controlClass} h-10 placeholder:text-[#a2aea8]`}
         />
@@ -262,6 +273,7 @@ function completionPercentage(profile: UserProfile) {
 }
 
 export default function ProfilePage() {
+  const { refreshUser, user } = useAuth();
   const [profile, setProfile] = useState<UserProfile>(() => structuredClone(emptyProfile));
   const [savedProfile, setSavedProfile] = useState<UserProfile>(() => structuredClone(emptyProfile));
   const [editing, setEditing] = useState(false);
@@ -269,6 +281,12 @@ export default function ProfilePage() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
+  const photoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -360,13 +378,55 @@ export default function ProfilePage() {
     setNotice("");
     try {
       await saveProfile(profile);
-      setSavedProfile(structuredClone(profile));
+      const refreshedProfile = await loadProfile();
+      await refreshUser();
+      setProfile(refreshedProfile);
+      setSavedProfile(structuredClone(refreshedProfile));
       setEditing(false);
-      setNotice("Your profile changes were saved in this browser.");
+      setNotice("Your profile changes were saved.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save your profile.");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const uploadPhoto = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setError("");
+    setNotice("");
+    setUploadingPhoto(true);
+    try {
+      await uploadCurrentUserPicture(file);
+      await refreshUser();
+      setNotice("Your profile picture was updated.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not update your profile picture.");
+    } finally {
+      setUploadingPhoto(false);
+    }
+  };
+
+  const changePassword = async () => {
+    setError("");
+    setNotice("");
+    if (newPassword !== confirmNewPassword) {
+      setError("New passwords do not match.");
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      await updateCurrentUserPassword(currentPassword, newPassword);
+      setCurrentPassword("");
+      setNewPassword("");
+      setConfirmNewPassword("");
+      setNotice("Your password was changed successfully.");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not change your password.");
+    } finally {
+      setChangingPassword(false);
     }
   };
 
@@ -467,6 +527,33 @@ export default function ProfilePage() {
               <span className="min-w-10 text-right text-sm font-bold text-[#26735e]">{completion}%</span>
             </div>
           </div>
+        </section>
+
+        <section className="flex flex-wrap items-center gap-4 rounded-2xl border border-[#e7efea] bg-white p-4 shadow-[0_2px_8px_rgba(30,75,60,0.025)] sm:p-5">
+          <UserAvatar size={72} />
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm font-semibold text-[#214647]">Profile photo</h2>
+            <p className="mt-1 text-[11px] text-[#82918c]">
+              {user?.profile_picture_url ? "Your photo appears in the account header." : "Add a photo to personalize your account."}
+              {" "}PNG, JPEG, or WebP; up to 5 MB.
+            </p>
+          </div>
+          <input
+            ref={photoInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            className="hidden"
+            onChange={(event) => void uploadPhoto(event)}
+          />
+          <button
+            type="button"
+            onClick={() => photoInputRef.current?.click()}
+            disabled={uploadingPhoto}
+            className="inline-flex h-10 items-center gap-2 rounded-xl border border-[#dcebe3] px-3.5 text-xs font-semibold text-[#34785f] hover:bg-[#f1f8f4] disabled:opacity-60"
+          >
+            {uploadingPhoto ? <LoaderCircle size={15} className="animate-spin" /> : <Upload size={15} />}
+            {uploadingPhoto ? "Uploading…" : "Upload photo"}
+          </button>
         </section>
 
         <div className="grid gap-4 xl:grid-cols-2">
@@ -673,6 +760,25 @@ export default function ProfilePage() {
               <Field label="Career objective / professional summary" value={profile.summary} onChange={(value) => setProfile((current) => ({ ...current, summary: value }))} placeholder="A short overview of your background and career goals" multiline disabled={!editing} />
             </div>
           </SectionCard>
+
+          <SectionCard icon={LockKeyhole} title="Change password" description="Choose a new password for your account">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field label="Current password" type="password" value={currentPassword} onChange={setCurrentPassword} autoComplete="current-password" />
+              <Field label="New password" type="password" value={newPassword} onChange={setNewPassword} minLength={8} autoComplete="new-password" />
+              <Field label="Confirm new password" type="password" value={confirmNewPassword} onChange={setConfirmNewPassword} minLength={8} autoComplete="new-password" />
+              <div className="flex items-end">
+                <button
+                  type="button"
+                  onClick={() => void changePassword()}
+                  disabled={changingPassword || !currentPassword || newPassword.length < 8 || !confirmNewPassword}
+                  className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#0d7771] px-4 text-xs font-semibold text-white hover:bg-[#096862] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {changingPassword ? <LoaderCircle size={15} className="animate-spin" /> : <LockKeyhole size={15} />}
+                  {changingPassword ? "Updating…" : "Update password"}
+                </button>
+              </div>
+            </div>
+          </SectionCard>
         </div>
 
         {editing && (
@@ -688,8 +794,8 @@ export default function ProfilePage() {
         )}
 
         <footer className="flex flex-wrap items-center justify-between gap-2 pb-2 text-[10px] text-[#97a49d]">
-          <span>My Profile stores structured career information, not a full resume document.</span>
-          <span className="inline-flex items-center gap-1"><Check size={12} /> Saved to this browser after changes</span>
+          <span>Manage the personal and career information connected to your account.</span>
+          <span className="inline-flex items-center gap-1"><Check size={12} /> Profile synced to your account</span>
         </footer>
       </form>
     </WorkspacePageShell>

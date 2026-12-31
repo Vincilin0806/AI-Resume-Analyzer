@@ -1,3 +1,5 @@
+import { getCurrentUser, updateCurrentUser } from "@/lib/auth-service";
+
 export type CareerStatus = "" | "Student" | "Fresher" | "Experienced";
 
 export type ProfileExperience = {
@@ -100,8 +102,6 @@ export const emptyProfile: UserProfile = {
   summary: "",
 };
 
-const STORAGE_KEY = "nextstep-profile-v1";
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -181,32 +181,52 @@ function isUserProfile(value: unknown): value is UserProfile {
   return validExperience && validProjects && validCertifications;
 }
 
-// Backend integration point: replace localStorage reads and writes with the user's profile API once it exists.
 export async function loadProfile(): Promise<UserProfile> {
-  if (typeof window === "undefined") {
-    throw new Error("Profile storage is available only in the browser.");
+  const user = await getCurrentUser();
+  const data = isRecord(user.profile_data) ? user.profile_data : {};
+  const base = structuredClone(emptyProfile);
+  const parsed: unknown = {
+    ...base,
+    ...data,
+    personal: { ...base.personal, ...(isRecord(data.personal) ? data.personal : {}) },
+    education: { ...base.education, ...(isRecord(data.education) ? data.education : {}) },
+    professional: {
+      ...base.professional,
+      ...(isRecord(data.professional) ? data.professional : {}),
+    },
+    skills: { ...base.skills, ...(isRecord(data.skills) ? data.skills : {}) },
+  };
+  if (!isUserProfile(parsed)) {
+    throw new Error("Your saved profile has an unexpected format.");
   }
-  const value = window.localStorage.getItem(STORAGE_KEY);
-  if (!value) return structuredClone(emptyProfile);
-
-  try {
-    const parsed: unknown = JSON.parse(value);
-    if (!isUserProfile(parsed)) {
-      throw new Error("Saved profile has an unexpected format.");
-    }
-    return parsed;
-  } catch (error) {
-    throw new Error(
-      error instanceof Error
-        ? `Could not read the saved profile: ${error.message}`
-        : "Could not read the saved profile.",
-    );
-  }
+  return {
+    ...parsed,
+    personal: {
+      ...parsed.personal,
+      fullName: user.full_name,
+      email: user.email,
+      phone: user.phone_number,
+    },
+    education: {
+      ...parsed.education,
+      college: user.college_name,
+      specialization: user.department,
+      currentYear: user.academic_year,
+    },
+  };
 }
 
 export async function saveProfile(profile: UserProfile): Promise<void> {
-  if (typeof window === "undefined") {
-    throw new Error("Profile storage is available only in the browser.");
+  if (!isUserProfile(profile)) {
+    throw new Error("The profile contains invalid data.");
   }
-  window.localStorage.setItem(STORAGE_KEY, JSON.stringify(profile));
+  await updateCurrentUser({
+    full_name: profile.personal.fullName.trim(),
+    email: profile.personal.email.trim(),
+    department: profile.education.specialization.trim(),
+    college_name: profile.education.college.trim(),
+    academic_year: profile.education.currentYear.trim(),
+    phone_number: profile.personal.phone.trim(),
+    profile_data: profile,
+  });
 }

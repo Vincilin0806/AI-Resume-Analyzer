@@ -5,6 +5,8 @@ import re
 import sqlite3
 import uuid
 import asyncio
+import xml.etree.ElementTree as ET
+import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -20,11 +22,13 @@ from backend.database import get_database_path
 from backend.api.auth import get_current_user
 from backend.services.resume_ats import analyze_resume_for_ats
 from backend.services.resume_analysis import analyze_resume_with_ollama
+from backend.services.resume_scoring import score_resume
 
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/resumes", tags=["resumes"])
 MAX_RESUME_SIZE = 10 * 1024 * 1024
+MAX_DOCX_XML_SIZE = 20 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
 MAX_JOB_DESCRIPTION_SIZE = 20_000
 SECTION_NAMES = {
@@ -132,7 +136,70 @@ def extract_resume_details(text: str) -> dict[str, Any]:
     }
 
 
+def _extract_docx_text(path: Path) -> str:
+    try:
+        with zipfile.ZipFile(path) as archive:
+            document_info = archive.getinfo("word/document.xml")
+            if document_info.file_size > MAX_DOCX_XML_SIZE:
+                raise HTTPException(
+                    status_code=413,
+                    detail="The Word document contains too much text to analyze.",
+                )
+            with archive.open(document_info) as document:
+                document_xml = document.read(MAX_DOCX_XML_SIZE + 1)
+    except (zipfile.BadZipFile, KeyError, RuntimeError) as error:
+        raise HTTPException(
+            status_code=422,
+            detail="The uploaded DOCX is corrupted or unreadable.",
+        ) from error
+    try:
+        root = ET.fromstring(document_xml)
+    except ET.ParseError as error:
+        raise HTTPException(
+            status_code=422,
+            detail="The uploaded DOCX is corrupted or unreadable.",
+        ) from error
+
+    paragraphs = []
+    for paragraph in root.iter():
+        if paragraph.tag.endswith("}p"):
+            parts = []
+            for node in paragraph.iter():
+                if node.tag.endswith("}t"):
+                    parts.append(node.text or "")
+                elif node.tag.endswith("}tab") or node.tag.endswith("}br"):
+                    parts.append(" ")
+            text = "".join(parts).strip()
+            if text:
+                paragraphs.append(text)
+    extracted_text = "\n".join(paragraphs).strip()
+    if not extracted_text:
+        raise HTTPException(
+            status_code=422,
+            detail="No readable text was found in the Word document.",
+        )
+    return extracted_text
+
+
 def _decode_resume(row: sqlite3.Row, include_text: bool = False) -> dict[str, Any]:
+    analysis = json.loads(row["analysis_results"]) if row["analysis_results"] else {}
+    if not isinstance(analysis, dict):
+        analysis = {}
+    content_score = analysis.pop("content_score", None)
+    if "resume_score" in analysis and "profile" not in analysis:
+        content_score = analysis
+        analysis = {}
+    if not isinstance(content_score, dict):
+        content_score = score_resume(
+            row["extracted_text"],
+            {
+                "skills": json.loads(row["skills"]),
+                "education": json.loads(row["education"]),
+                "experience": json.loads(row["experience"]),
+                "projects": json.loads(row["projects"]),
+                "certifications": json.loads(row["certifications"]),
+            },
+        )
     resume = {
         "id": row["id"],
         "original_filename": row["original_filename"],
@@ -147,9 +214,8 @@ def _decode_resume(row: sqlite3.Row, include_text: bool = False) -> dict[str, An
         "uploaded_at": row["uploaded_at"],
         "processing_status": row["processing_status"],
         "size_bytes": row["file_size"],
-        "analysis": json.loads(row["analysis_results"])
-        if row["analysis_results"]
-        else None,
+        "analysis": analysis or None,
+        "content_score": content_score,
         "analyzed_at": row["analyzed_at"],
         "ats_scan": json.loads(row["ats_scan_results"])
         if row["ats_scan_results"]
@@ -185,14 +251,15 @@ async def upload_resume(
 ) -> dict[str, Any]:
     filename = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
     filename = "".join(character for character in filename if character.isprintable())
-    if not filename or Path(filename).suffix.casefold() != ".pdf":
-        raise HTTPException(status_code=415, detail="Only PDF resume files are supported.")
+    extension = Path(filename).suffix.casefold()
+    if not filename or extension not in {".pdf", ".docx"}:
+        raise HTTPException(status_code=415, detail="Only PDF and DOCX resume files are supported.")
 
     storage_dir = get_resume_storage_path()
     storage_dir.mkdir(parents=True, exist_ok=True)
     resume_id = str(uuid.uuid4())
     staging_path = storage_dir / f".{resume_id}.uploading"
-    stored_path = storage_dir / f"{resume_id}.pdf"
+    stored_path = storage_dir / f"{resume_id}{extension}"
     size_bytes = 0
 
     try:
@@ -203,28 +270,33 @@ async def upload_resume(
                     raise HTTPException(status_code=413, detail="Resume files must be 10 MB or smaller.")
                 destination.write(chunk)
         if size_bytes == 0:
-            raise HTTPException(status_code=422, detail="The uploaded PDF is empty.")
-        with staging_path.open("rb") as source:
-            if source.read(5) != b"%PDF-":
-                raise HTTPException(status_code=415, detail="The uploaded file is not a valid PDF.")
+            raise HTTPException(status_code=422, detail="The uploaded resume is empty.")
 
-        try:
-            with pymupdf.open(stream=staging_path.read_bytes(), filetype="pdf") as document:
-                extracted_text = "\n".join(page.get_text() for page in document).strip()
-        except (
-            pymupdf.FileDataError,
-            pymupdf.EmptyFileError,
-            ValueError,
-            RuntimeError,
-        ) as error:
-            raise HTTPException(status_code=422, detail="The uploaded PDF is corrupted or unreadable.") from error
-        if not extracted_text:
-            raise HTTPException(
-                status_code=422,
-                detail="No readable text was found in the PDF. Scanned PDFs require OCR and are not supported.",
-            )
+        if extension == ".pdf":
+            with staging_path.open("rb") as source:
+                if source.read(5) != b"%PDF-":
+                    raise HTTPException(status_code=415, detail="The uploaded file is not a valid PDF.")
+
+            try:
+                with pymupdf.open(stream=staging_path.read_bytes(), filetype="pdf") as document:
+                    extracted_text = "\n".join(page.get_text() for page in document).strip()
+            except (
+                pymupdf.FileDataError,
+                pymupdf.EmptyFileError,
+                ValueError,
+                RuntimeError,
+            ) as error:
+                raise HTTPException(status_code=422, detail="The uploaded PDF is corrupted or unreadable.") from error
+            if not extracted_text:
+                raise HTTPException(
+                    status_code=422,
+                    detail="No readable text was found in the PDF. Scanned PDFs require OCR and are not supported.",
+                )
+        else:
+            extracted_text = _extract_docx_text(staging_path)
 
         details = extract_resume_details(extracted_text)
+        analysis = score_resume(extracted_text, details)
         uploaded_at = datetime.now(timezone.utc).isoformat()
         os.replace(staging_path, stored_path)
         try:
@@ -234,8 +306,9 @@ async def upload_resume(
                     INSERT INTO resumes (
                         id, original_filename, stored_file_path, extracted_text, candidate_name,
                         email, phone, skills, education, experience, projects,
-                        certifications, uploaded_at, processing_status, file_size, user_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        certifications, uploaded_at, processing_status, file_size, user_id,
+                        analysis_results
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         resume_id,
@@ -254,6 +327,7 @@ async def upload_resume(
                         "processed",
                         size_bytes,
                         current_user["id"],
+                        json.dumps({"content_score": analysis}, ensure_ascii=False),
                     ),
                 )
         except sqlite3.Error:
@@ -275,6 +349,8 @@ async def upload_resume(
             "processing_status": "processed",
             "size_bytes": size_bytes,
             "extracted_text": extracted_text,
+            "analysis": None,
+            "content_score": analysis,
         }
     except HTTPException:
         raise
@@ -349,7 +425,8 @@ async def analyze_resume(
     try:
         with _connect() as connection:
             row = connection.execute(
-                "SELECT extracted_text, candidate_name, skills, education "
+                "SELECT extracted_text, candidate_name, skills, education, "
+                "experience, projects, certifications, analysis_results "
                 "FROM resumes WHERE id = ? AND user_id = ?",
                 (resume_id, current_user["id"]),
             ).fetchone()
@@ -374,6 +451,21 @@ async def analyze_resume(
         logger.exception("Ollama returned unusable analysis for resume %s", resume_id)
         raise HTTPException(status_code=502, detail=str(error)) from error
 
+    saved_results = json.loads(row["analysis_results"]) if row["analysis_results"] else {}
+    saved_results = saved_results if isinstance(saved_results, dict) else {}
+    content_score = saved_results.get("content_score")
+    if not isinstance(content_score, dict):
+        content_score = score_resume(
+            row["extracted_text"],
+            {
+                "skills": json.loads(row["skills"]),
+                "education": json.loads(row["education"]),
+                "experience": json.loads(row["experience"]),
+                "projects": json.loads(row["projects"]),
+                "certifications": json.loads(row["certifications"]),
+            },
+        )
+
     analyzed_at = datetime.now(timezone.utc).isoformat()
     analysis["analyzed_at"] = analyzed_at
     try:
@@ -389,7 +481,7 @@ async def analyze_resume(
                     analysis["profile"]["department"],
                     json.dumps(analysis["profile"]["academic_marks"]),
                     analysis["profile"]["academic_year"],
-                    json.dumps(analysis),
+                    json.dumps({**analysis, "content_score": content_score}),
                     analyzed_at,
                     "analyzed",
                     resume_id,
@@ -401,7 +493,12 @@ async def analyze_resume(
     except sqlite3.Error as error:
         logger.exception("Could not store analysis for resume %s", resume_id)
         raise HTTPException(status_code=500, detail="Resume analysis could not be saved.") from error
-    return {"id": resume_id, "analysis": analysis, "processing_status": "analyzed"}
+    return {
+        "id": resume_id,
+        "analysis": analysis,
+        "content_score": content_score,
+        "processing_status": "analyzed",
+    }
 
 
 @router.post("/{resume_id}/ats-scan")
@@ -479,7 +576,11 @@ def view_resume(
         raise HTTPException(status_code=404, detail="The original resume file is missing.")
     return FileResponse(
         path,
-        media_type="application/pdf",
+        media_type=(
+            "application/pdf"
+            if path.suffix.casefold() == ".pdf"
+            else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        ),
         filename=row["original_filename"],
         content_disposition_type="attachment" if download else "inline",
     )
@@ -503,7 +604,7 @@ def delete_resume(
             raise HTTPException(status_code=404, detail="Resume not found.")
 
         path = Path(row["stored_file_path"])
-        if path.resolve().parent != storage_dir or path.suffix.casefold() != ".pdf":
+        if path.resolve().parent != storage_dir or path.suffix.casefold() not in {".pdf", ".docx"}:
             raise HTTPException(status_code=500, detail="The stored resume path is invalid.")
         if path.exists():
             quarantine_path = storage_dir / f".{resume_id}.deleting"

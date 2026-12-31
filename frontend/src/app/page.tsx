@@ -1,3 +1,6 @@
+"use client";
+
+import Link from "next/link";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -5,87 +8,83 @@ import {
   BriefcaseBusiness,
   CalendarDays,
   Check,
-  ChevronDown,
   FilePlus2,
   Gauge,
   Lightbulb,
   MoreHorizontal,
   Search,
   Sparkles,
-  Target,
   TrendingUp,
   WandSparkles,
 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import JobMatchesDashboard, { JobMatchesStat } from "@/components/job-matches-dashboard";
+import { SignOutButton, UserAccountLink } from "@/components/account-controls";
+import { useIndianTime } from "@/components/india-time";
 import {
   WorkspaceMobileNav,
   WorkspaceSidebar,
 } from "@/components/workspace-navigation";
+import { dashboardGreeting, formatDashboardDate } from "@/lib/dashboard-time";
+import { useAuth } from "@/lib/auth-context";
+import { listResumes, type StoredResume } from "@/lib/resume-service";
 
-const stats = [
-  {
-    label: "Resume score",
-    value: "78",
-    suffix: "/100",
-    trend: "+6 this week",
-    icon: Gauge,
-    tone: "mint",
-  },
-  {
-    label: "Job matches",
-    value: "24",
-    suffix: " roles",
-    trend: "+8 new matches",
-    icon: Target,
-    tone: "yellow",
-  },
-  {
-    label: "Applications",
-    value: "08",
-    suffix: " sent",
-    trend: "2 in progress",
-    icon: BriefcaseBusiness,
-    tone: "blue",
-  },
-  {
-    label: "Profile strength",
-    value: "72",
-    suffix: "%",
-    trend: "Almost there",
-    icon: TrendingUp,
-    tone: "pink",
-  },
+const breakdownColors = [
+  "#31a27f",
+  "#63b6a0",
+  "#e6b849",
+  "#e78c74",
+  "#6988bf",
+  "#b583ab",
+  "#78a5a0",
+  "#d18b70",
 ];
 
-const jobs = [
-  {
-    role: "Product Designer",
-    company: "Northstar Labs",
-    detail: "Remote · Full-time",
-    match: 94,
-    color: "bg-[#dff2e8] text-[#26714f]",
-  },
-  {
-    role: "UX Designer",
-    company: "Mosaic",
-    detail: "New York, NY · Hybrid",
-    match: 89,
-    color: "bg-[#fff1cf] text-[#9b6b18]",
-  },
-  {
-    role: "Product Design Associate",
-    company: "Fable",
-    detail: "Remote · Full-time",
-    match: 86,
-    color: "bg-[#e6edff] text-[#536cb1]",
-  },
-];
+type ProfileAction = { label: string; done: boolean };
 
-const resumeBreakdown = [
-  { label: "Experience", score: 88, color: "#31a27f" },
-  { label: "Skills", score: 76, color: "#63b6a0" },
-  { label: "Formatting", score: 72, color: "#e6b849" },
-  { label: "Impact", score: 61, color: "#e78c74" },
-];
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function profileActions(profileData: Record<string, unknown>): ProfileAction[] {
+  const personal = isRecord(profileData.personal) ? profileData.personal : {};
+  const education = isRecord(profileData.education) ? profileData.education : {};
+  const professional = isRecord(profileData.professional)
+    ? profileData.professional
+    : {};
+  const skills = isRecord(profileData.skills) ? profileData.skills : {};
+  return [
+    {
+      label: "Add a professional summary",
+      done: typeof profileData.summary === "string" && Boolean(profileData.summary.trim()),
+    },
+    {
+      label: "Add your top skills",
+      done: Object.values(skills).some(
+        (group) => Array.isArray(group) && group.length > 0,
+      ),
+    },
+    {
+      label: "Add work experience",
+      done: Array.isArray(profileData.experience) && profileData.experience.length > 0,
+    },
+    {
+      label: "Choose your target role",
+      done:
+        typeof professional.preferredRole === "string" &&
+        Boolean(professional.preferredRole.trim()),
+    },
+    {
+      label: "Complete education details",
+      done:
+        typeof education.degree === "string" && Boolean(education.degree.trim()),
+    },
+    {
+      label: "Add contact information",
+      done: typeof personal.email === "string" && Boolean(personal.email.trim()),
+    },
+  ];
+}
 
 function CareerIllustration() {
   return (
@@ -134,6 +133,90 @@ function CareerIllustration() {
 }
 
 export default function Home() {
+  const { user } = useAuth();
+  const now = useIndianTime();
+  const userId = user?.id;
+  const [resumes, setResumes] = useState<StoredResume[]>([]);
+  const [resumeOwnerId, setResumeOwnerId] = useState<string | null>(null);
+  const [resumeLoading, setResumeLoading] = useState(true);
+  const [resumeError, setResumeError] = useState("");
+
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+    listResumes(userId, 1, 100)
+      .then((result) => {
+        if (active) {
+          setResumes(result.items);
+          setResumeError("");
+        }
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setResumeError(
+            cause instanceof Error ? cause.message : "Could not load your resumes.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setResumeOwnerId(userId);
+          setResumeLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [userId]);
+
+  const firstName = user?.full_name.trim().split(/\s+/)[0] || "";
+  const currentResume = resumes.find(
+    (resume) => resume.source === "backend" && resume.contentScore,
+  );
+  const contentScore = currentResume?.contentScore;
+  const resumeBreakdown = contentScore?.score_breakdown || [];
+  const actions = useMemo(
+    () => profileActions(user?.profile_data || {}),
+    [user?.profile_data],
+  );
+  const completedActions = actions.filter((action) => action.done).length;
+  const profileStrength = Math.round((completedActions / actions.length) * 100);
+  const stats = [
+    {
+      label: "Resume score",
+      value: contentScore ? String(contentScore.resume_score) : "—",
+      suffix: contentScore ? "/100" : "not scored",
+      trend: currentResume ? `From ${currentResume.name}` : "Upload a PDF or DOCX resume",
+      icon: Gauge,
+      tone: "mint",
+    },
+    {
+      label: "Saved resumes",
+      value: resumeLoading ? "…" : String(resumes.length),
+      suffix: " files",
+      trend: "Saved to this account",
+      icon: BriefcaseBusiness,
+      tone: "blue",
+    },
+    {
+      label: "Profile strength",
+      value: String(profileStrength),
+      suffix: "%",
+      trend: `${completedActions} of ${actions.length} key items`,
+      icon: TrendingUp,
+      tone: "pink",
+    },
+  ];
+
+  if (!user || resumeOwnerId !== user.id) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-[#eaf6f0] text-sm text-[#55746b]">
+        Loading your career workspace…
+      </main>
+    );
+  }
+
   return (
     <main className="min-h-screen bg-[#c9eee4] p-0 text-[#173c3d] md:p-4 lg:p-6">
       <div
@@ -152,7 +235,7 @@ export default function Home() {
                 <span className="text-sm font-bold tracking-tight text-[#16494a]">nextstep.</span>
               </a>
               <span className="hidden text-[13px] text-[#82918c] sm:inline">
-                Thursday, December 24
+                {now ? formatDashboardDate(now) : ""}
               </span>
             </div>
             <div className="flex items-center gap-2 sm:gap-3">
@@ -174,14 +257,8 @@ export default function Home() {
                 <Bell size={17} />
                 <span className="absolute right-2 top-2 size-1.5 rounded-full bg-[#f07869] ring-2 ring-white" />
               </button>
-              <button type="button" className="flex items-center gap-2 rounded-xl p-1.5 pl-2 transition-colors hover:bg-[#f1f8f4]" aria-label="Alex Morgan profile">
-                <span className="flex size-8 items-center justify-center rounded-full bg-[#f1d6b7] text-[11px] font-bold text-[#6d4730]">AM</span>
-                <span className="hidden text-left sm:block">
-                  <span className="block text-[11px] font-semibold text-[#244545]">Alex Morgan</span>
-                  <span className="block text-[9px] text-[#82918c]">Free plan</span>
-                </span>
-                <ChevronDown size={14} className="hidden text-[#82918c] sm:block" />
-              </button>
+              <UserAccountLink compact />
+              <SignOutButton light />
             </div>
           </header>
 
@@ -195,15 +272,19 @@ export default function Home() {
                     Your career workspace
                   </p>
                   <h1 className="mt-1.5 text-[25px] leading-tight font-semibold tracking-[-0.045em] text-[#153d3f] sm:text-[29px]">
-                    Good morning, Alex <span aria-hidden="true">👋</span>
+                    {now ? dashboardGreeting(now) : "Welcome"}, {firstName}!{" "}
+                    <span aria-hidden="true">👋</span>
                   </h1>
+                  <p className="mt-1 text-[12px] text-[#82918c]">
+                    {[user?.department, user?.academic_year].filter(Boolean).join(" · ") || "Your career workspace"}
+                  </p>
                   <p className="mt-1 text-[12px] text-[#82918c]">
                     A little progress today gets you closer to your next role.
                   </p>
                 </div>
-                <a href="/resume" className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#0d7771] px-4 text-[12px] font-semibold text-white shadow-sm shadow-[#0d7771]/20 transition-colors hover:bg-[#096862]">
+                <Link href="/resume" className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#0d7771] px-4 text-[12px] font-semibold text-white shadow-sm shadow-[#0d7771]/20 transition-colors hover:bg-[#096862]">
                   <FilePlus2 size={15} /> New resume
-                </a>
+                </Link>
               </div>
 
               <section className="relative min-h-[178px] overflow-hidden rounded-[20px] bg-gradient-to-r from-[#c8eee2] via-[#c8eee2] to-[#a6e2d6] px-5 py-5 sm:px-7 sm:py-6">
@@ -215,7 +296,9 @@ export default function Home() {
                     Let your experience do the talking.
                   </h2>
                   <p className="mt-2 max-w-[310px] text-[11px] leading-4 text-[#437571] sm:text-xs sm:leading-5">
-                    Your resume has a strong foundation. Let&apos;s make your best work stand out.
+                    {currentResume
+                      ? `Your latest resume, ${currentResume.name}, has been scored from its extracted content.`
+                      : "Upload a PDF or DOCX resume to receive feedback based on its content."}
                   </p>
                   <a href="#insights" className="mt-3 inline-flex items-center gap-1.5 text-[11px] font-bold text-[#0b6d64] hover:text-[#084f4b]">
                     Review my insights <ArrowRight size={13} />
@@ -231,9 +314,11 @@ export default function Home() {
                     </span>
                     <span>
                       <span className="block text-[9px] font-medium text-[#71847c]">Resume score</span>
-                      <span className="mt-0.5 block text-[15px] leading-none font-bold text-[#174c48]">78 <span className="text-[9px] font-medium text-[#8a9b91]">/ 100</span></span>
+                      <span className="mt-0.5 block text-[15px] leading-none font-bold text-[#174c48]">
+                        {contentScore?.resume_score ?? "—"}{" "}
+                        <span className="text-[9px] font-medium text-[#8a9b91]">/ 100</span>
+                      </span>
                     </span>
-                    <span className="ml-1 rounded-full bg-[#e8f6df] px-1.5 py-1 text-[9px] font-semibold text-[#4c8b54]">+6</span>
                   </div>
                 </div>
               </section>
@@ -261,6 +346,7 @@ export default function Home() {
                     </div>
                   </article>
                 ))}
+                <JobMatchesStat />
               </section>
 
               <div className="grid gap-4 xl:grid-cols-[1.45fr_0.85fr]">
@@ -284,44 +370,61 @@ export default function Home() {
                     <div className="flex min-h-[170px] flex-col justify-between rounded-xl bg-[#e9f7ef] p-4">
                       <div className="flex items-center justify-between">
                         <span className="text-[10px] font-semibold text-[#3d765d]">Overall score</span>
-                        <span className="rounded-full bg-white/70 px-2 py-1 text-[9px] font-semibold text-[#579071]">Good start</span>
+                        <span className="rounded-full bg-white/70 px-2 py-1 text-[9px] font-semibold text-[#579071]">
+                          {contentScore ? `${contentScore.resume_score} / 100` : "Not scored"}
+                        </span>
                       </div>
                       <div className="flex items-center gap-3">
-                        <div className="relative flex size-[76px] items-center justify-center rounded-full" style={{ background: "conic-gradient(#279b7f 0deg 281deg, #cce8d9 281deg 360deg)" }}>
+                        <div className="relative flex size-[76px] items-center justify-center rounded-full" style={{ background: `conic-gradient(#279b7f 0deg ${(contentScore?.resume_score ?? 0) * 3.6}deg, #cce8d9 ${(contentScore?.resume_score ?? 0) * 3.6}deg 360deg)` }}>
                           <div className="flex size-[61px] flex-col items-center justify-center rounded-full bg-[#e9f7ef]">
-                            <span className="text-[21px] leading-none font-bold tracking-tight text-[#195d51]">78</span>
+                            <span className="text-[21px] leading-none font-bold tracking-tight text-[#195d51]">{contentScore?.resume_score ?? "—"}</span>
                             <span className="mt-1 text-[8px] font-medium text-[#6c8c7c]">out of 100</span>
                           </div>
                         </div>
                         <div>
-                          <p className="text-[10px] font-semibold text-[#285c4c]">Looking promising</p>
+                          <p className="text-[10px] font-semibold text-[#285c4c]">
+                            {currentResume?.name || "No resume uploaded"}
+                          </p>
                           <p className="mt-1 max-w-[112px] text-[9px] leading-4 text-[#6f8b7c]">
-                            A few targeted edits could make your profile shine.
+                            {contentScore?.feedback[0] || "Upload a resume to see specific feedback."}
                           </p>
                         </div>
                       </div>
                       <div className="flex items-center gap-1 text-[9px] font-semibold text-[#3c896d]">
-                        <TrendingUp size={12} /> Up 6 points this week
+                        <TrendingUp size={12} /> Scored from resume content
                       </div>
                     </div>
 
                     <div className="rounded-xl border border-[#edf1ee] p-4">
                       <div className="mb-3 flex items-center justify-between">
                         <p className="text-[10px] font-semibold text-[#4f6961]">Resume breakdown</p>
-                        <span className="text-[9px] text-[#91a099]">4 categories</span>
+                        <span className="text-[9px] text-[#91a099]">
+                          {resumeBreakdown.length} categories
+                        </span>
                       </div>
                       <div className="space-y-3">
-                        {resumeBreakdown.map(({ label, score, color }) => (
-                          <div key={label}>
+                        {resumeBreakdown.map(({ category, score }, index) => (
+                          <div key={category}>
                             <div className="mb-1.5 flex items-center justify-between text-[9px]">
-                              <span className="font-medium text-[#657970]">{label}</span>
+                              <span className="font-medium text-[#657970]">{category}</span>
                               <span className="font-semibold text-[#3a5c53]">{score}%</span>
                             </div>
                             <div className="h-1.5 overflow-hidden rounded-full bg-[#edf2ef]">
-                              <div className="h-full rounded-full" style={{ width: `${score}%`, backgroundColor: color }} />
+                              <div
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `${score}%`,
+                                  backgroundColor: breakdownColors[index % breakdownColors.length],
+                                }}
+                              />
                             </div>
                           </div>
                         ))}
+                        {resumeBreakdown.length === 0 && (
+                          <p className="py-5 text-center text-[10px] text-[#91a099]">
+                            {resumeLoading ? "Loading resume results…" : "No scored resume yet."}
+                          </p>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -332,15 +435,17 @@ export default function Home() {
                         <Lightbulb size={14} />
                       </span>
                       <div>
-                        <p className="text-[10px] font-semibold text-[#6d592e]">Add more measurable impact</p>
+                        <p className="text-[10px] font-semibold text-[#6d592e]">Resume feedback</p>
                         <p className="mt-1 max-w-xl text-[9px] leading-4 text-[#8c7950]">
-                          Highlighting outcomes helps employers understand the difference your work made.
+                          {resumeError ||
+                            contentScore?.feedback[0] ||
+                            "Upload a resume to receive evidence-based improvement suggestions."}
                         </p>
                       </div>
                     </div>
-                    <a href="/resume" className="inline-flex shrink-0 items-center gap-1 text-[9px] font-bold text-[#94702b] hover:text-[#6d592e]">
+                    <Link href="/resume" className="inline-flex shrink-0 items-center gap-1 text-[9px] font-bold text-[#94702b] hover:text-[#6d592e]">
                       Improve resume <ArrowRight size={12} />
-                    </a>
+                    </Link>
                   </div>
                 </section>
 
@@ -352,104 +457,55 @@ export default function Home() {
                       </span>
                       <h2 className="text-[13px] font-semibold text-[#194647]">Your next steps</h2>
                     </div>
-                    <span className="rounded-full bg-[#f2f6f3] px-2 py-1 text-[9px] font-medium text-[#82918c]">2 of 4 done</span>
+                    <span className="rounded-full bg-[#f2f6f3] px-2 py-1 text-[9px] font-medium text-[#82918c]">
+                      {completedActions} of {actions.length} done
+                    </span>
                   </div>
                   <p className="mt-2 text-[10px] text-[#86948e]">Small wins add up. Keep your momentum going.</p>
 
                   <div className="mt-4 h-1.5 overflow-hidden rounded-full bg-[#edf2ef]">
-                    <div className="h-full w-1/2 rounded-full bg-[#32a184]" />
+                    <div
+                      className="h-full rounded-full bg-[#32a184] transition-[width]"
+                      style={{ width: `${profileStrength}%` }}
+                    />
                   </div>
 
                   <div className="mt-4 flex-1 space-y-1">
-                    <div className="flex items-center gap-2.5 rounded-xl bg-[#f5faf7] px-2.5 py-2">
-                      <span className="flex size-5 items-center justify-center rounded-full bg-[#2d9a7c] text-white"><Check size={11} strokeWidth={3} /></span>
-                      <span className="flex-1 text-[10px] font-medium text-[#658078] line-through decoration-[#a5b7ae]">Add your work experience</span>
-                      <span className="text-[8px] font-medium text-[#81a092]">DONE</span>
-                    </div>
-                    <div className="flex items-center gap-2.5 rounded-xl bg-[#f5faf7] px-2.5 py-2">
-                      <span className="flex size-5 items-center justify-center rounded-full bg-[#2d9a7c] text-white"><Check size={11} strokeWidth={3} /></span>
-                      <span className="flex-1 text-[10px] font-medium text-[#658078] line-through decoration-[#a5b7ae]">Choose your target role</span>
-                      <span className="text-[8px] font-medium text-[#81a092]">DONE</span>
-                    </div>
-                    <a href="/profile" className="flex items-center gap-2.5 rounded-xl px-2.5 py-2 transition-colors hover:bg-[#f5faf7]">
-                      <span className="size-5 rounded-full border-2 border-[#d5e2da]" />
-                      <span className="flex-1 text-[10px] font-medium text-[#4e6b61]">Add a professional summary</span>
-                      <ArrowRight size={12} className="text-[#8fa299]" />
-                    </a>
-                    <a href="/profile" className="flex items-center gap-2.5 rounded-xl px-2.5 py-2 transition-colors hover:bg-[#f5faf7]">
-                      <span className="size-5 rounded-full border-2 border-[#d5e2da]" />
-                      <span className="flex-1 text-[10px] font-medium text-[#4e6b61]">Add your top skills</span>
-                      <ArrowRight size={12} className="text-[#8fa299]" />
-                    </a>
+                    {actions.map((action) => (
+                      <Link
+                        key={action.label}
+                        href="/profile"
+                        className="flex items-center gap-2.5 rounded-xl px-2.5 py-2 transition-colors hover:bg-[#f5faf7]"
+                      >
+                        <span
+                          className={`flex size-5 items-center justify-center rounded-full ${
+                            action.done
+                              ? "bg-[#2d9a7c] text-white"
+                              : "border-2 border-[#d5e2da]"
+                          }`}
+                        >
+                          {action.done && <Check size={11} strokeWidth={3} />}
+                        </span>
+                        <span
+                          className={`flex-1 text-[10px] font-medium ${
+                            action.done
+                              ? "text-[#658078] line-through decoration-[#a5b7ae]"
+                              : "text-[#4e6b61]"
+                          }`}
+                        >
+                          {action.label}
+                        </span>
+                        {!action.done && <ArrowRight size={12} className="text-[#8fa299]" />}
+                      </Link>
+                    ))}
                   </div>
-                  <a href="/profile" className="mt-2 flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#dcebe3] text-[10px] font-semibold text-[#287764] transition-colors hover:bg-[#f2faf6]">
+                  <Link href="/profile" className="mt-2 flex h-9 items-center justify-center gap-1.5 rounded-xl border border-[#dcebe3] text-[10px] font-semibold text-[#287764] transition-colors hover:bg-[#f2faf6]">
                     Complete my profile <ArrowUpRight size={13} />
-                  </a>
+                  </Link>
                 </section>
               </div>
 
-              <section id="jobs" className="overflow-hidden rounded-2xl border border-[#e9efeb] bg-white">
-                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-5">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="flex size-8 items-center justify-center rounded-[10px] bg-[#e7efff] text-[#6079b6]">
-                        <BriefcaseBusiness size={15} />
-                      </span>
-                      <h2 className="text-[13px] font-semibold text-[#194647]">Job matches for you</h2>
-                      <span className="rounded-full bg-[#edf7ef] px-2 py-0.5 text-[9px] font-semibold text-[#4c906d]">24 new</span>
-                    </div>
-                    <p className="mt-1.5 pl-10 text-[10px] text-[#86948e]">Roles that line up with your experience and interests.</p>
-                  </div>
-                  <a href="#jobs" className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#25816f] hover:text-[#14594f]">
-                    View all matches <ArrowRight size={12} />
-                  </a>
-                </div>
-
-                <div className="overflow-x-auto">
-                  <table className="w-full min-w-[610px] border-t border-[#edf1ee] text-left">
-                    <thead>
-                      <tr className="bg-[#f8fbf9] text-[9px] font-medium text-[#8a9992]">
-                        <th className="px-5 py-2.5 font-medium">ROLE</th>
-                        <th className="px-4 py-2.5 font-medium">WORKPLACE</th>
-                        <th className="px-4 py-2.5 font-medium">MATCH</th>
-                        <th className="px-4 py-2.5 font-medium">STATUS</th>
-                        <th className="px-5 py-2.5 text-right font-medium">ACTION</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#eff3f0]">
-                      {jobs.map(({ role, company, detail, match, color }) => (
-                        <tr key={role} className="text-[10px] transition-colors hover:bg-[#fbfdfc]">
-                          <td className="px-5 py-3">
-                            <div className="flex items-center gap-2.5">
-                              <span className={`flex size-8 items-center justify-center rounded-lg text-[10px] font-bold ${color}`}>
-                                {company.slice(0, 1)}
-                              </span>
-                              <span>
-                                <span className="block font-semibold text-[#36554d]">{role}</span>
-                                <span className="mt-0.5 block text-[9px] text-[#91a098]">{company}</span>
-                              </span>
-                            </div>
-                          </td>
-                          <td className="px-4 py-3 text-[#74867e]">{detail}</td>
-                          <td className="px-4 py-3">
-                            <span className="inline-flex items-center gap-1 font-semibold text-[#39846a]">
-                              <span className="size-1.5 rounded-full bg-[#48ac85]" /> {match}% match
-                            </span>
-                          </td>
-                          <td className="px-4 py-3">
-                            <span className="rounded-full bg-[#eaf6ed] px-2 py-1 text-[9px] font-medium text-[#458363]">Great fit</span>
-                          </td>
-                          <td className="px-5 py-3 text-right">
-                            <a href="#insights" className="inline-flex items-center gap-1 font-semibold text-[#378574] hover:text-[#135e57]">
-                              View role <ArrowUpRight size={12} />
-                            </a>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
+              <JobMatchesDashboard />
 
               <footer id="help" className="flex flex-wrap items-center justify-between gap-2 pb-1 text-[9px] text-[#97a49d]">
                 <span>Nextstep · Your next opportunity starts here</span>

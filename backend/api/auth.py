@@ -268,19 +268,29 @@ def get_current_user(request: Request) -> dict[str, Any]:
     return dict(row)
 
 
-def _set_session_cookie(response: Response, token: str) -> None:
+def _session_cookie_settings() -> tuple[bool, str]:
     secure_cookie = os.getenv("AUTH_COOKIE_SECURE", "false").strip().casefold() in {
         "1",
         "true",
         "yes",
     }
+    same_site = os.getenv("AUTH_COOKIE_SAMESITE", "lax").strip().casefold()
+    if same_site not in {"lax", "strict", "none"}:
+        raise RuntimeError("AUTH_COOKIE_SAMESITE must be lax, strict, or none.")
+    if same_site == "none" and not secure_cookie:
+        raise RuntimeError("AUTH_COOKIE_SECURE=true is required with SameSite=None.")
+    return secure_cookie, same_site
+
+
+def _set_session_cookie(response: Response, token: str) -> None:
+    secure_cookie, same_site = _session_cookie_settings()
     response.set_cookie(
         SESSION_COOKIE,
         token,
         max_age=int(SESSION_DURATION.total_seconds()),
         httponly=True,
         secure=secure_cookie,
-        samesite="lax",
+        samesite=same_site,
         path="/",
     )
 
@@ -384,12 +394,12 @@ def logout_user(request: Request, response: Response) -> dict[str, str]:
             raise HTTPException(
                 status_code=500, detail="Sign out could not be completed."
             ) from error
+    secure_cookie, same_site = _session_cookie_settings()
     response.delete_cookie(
         SESSION_COOKIE,
         httponly=True,
-        secure=os.getenv("AUTH_COOKIE_SECURE", "false").strip().casefold()
-        in {"1", "true", "yes"},
-        samesite="lax",
+        secure=secure_cookie,
+        samesite=same_site,
         path="/",
     )
     return {"message": "Signed out."}
